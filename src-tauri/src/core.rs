@@ -4,6 +4,7 @@ use tauri::{AppHandle, Emitter};
 use tokio::sync::oneshot;
 
 pub struct Core {
+    pub shutting_down: std::sync::atomic::AtomicBool,
     pub runtime: Runtime,
     pub data_dir: PathBuf,
     pub store: Mutex<Store>,
@@ -24,7 +25,7 @@ impl Core {
             serde_json::from_slice(&std::fs::read(&path).map_err(|e| e.to_string())?)
                 .map_err(|e| format!("配置文件损坏，请备份后修复 {}：{e}", path.display()))?
         } else { Store::default() };
-        Ok(Arc::new(Self { runtime, data_dir, store: Mutex::new(store),
+        Ok(Arc::new(Self { shutting_down: std::sync::atomic::AtomicBool::new(false), runtime, data_dir, store: Mutex::new(store),
             devices: Mutex::new(Vec::new()), device_error: Mutex::new(None), sessions: Mutex::new(Vec::new()),
             stops: Mutex::new(HashMap::new()), pairing: Mutex::new(HashMap::new()),
             pair_progress: Mutex::new(HashMap::new()), logs: Mutex::new(VecDeque::new()) }))

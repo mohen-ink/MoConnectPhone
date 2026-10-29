@@ -101,7 +101,7 @@ pub fn build(p: &Profile, serial: &str) -> Result<Preview, String> {
     if !p.record.is_empty() { option(&mut a, "record-format", &p.record_format); }
     option(&mut a, "time-limit", &p.time_limit);
     option(&mut a, "verbosity", if p.verbosity == "verbose" { "verbose" } else { "debug" });
-    let reserved = ["serial", "select-usb", "select-tcpip", "tcpip", "otg", "kill-adb-on-close", "no-cleanup", "help", "version", "pause-on-exit"];
+    let reserved = ["serial", "select-usb", "select-tcpip", "tcpip", "otg", "kill-adb-on-close", "no-cleanup", "help", "version", "pause-on-exit", "record", "record-format", "no-playback", "no-video-playback", "no-audio-playback"];
     for arg in &p.extra_args {
         if !arg.starts_with("--") || arg.chars().any(char::is_control) { return Err("高级参数每行一个完整长参数，例如 --print-fps".into()); }
         let key = arg[2..].split('=').next().unwrap_or_default();

@@ -44,13 +44,15 @@ export interface Profile {
   verbosity: string;
   extraArgs: string[];
 }
-export interface Settings { closeToTray: boolean; adbPort: number; theme: string }
+export interface Settings { closeToTray: boolean; adbPort: number; theme: string; recordingDirectory: string }
 export interface HistoryDevice { address: string; alias: string }
-export interface Store { schemaVersion: number; profiles: Profile[]; history: HistoryDevice[]; settings: Settings }
+export interface Recording { id: string; path: string; deviceName: string; startedAt: number; finishedAt: number; audioOnly: boolean }
+export interface Store { schemaVersion: number; profiles: Profile[]; history: HistoryDevice[]; settings: Settings; recordings: Recording[] }
 export interface Device { serial: string; status: string; model: string; product: string; connection: string }
 export interface Session {
   id: string; serial: string; profileName: string; audioOnly: boolean; pid: number;
   startedAt: number; status: string; message: string; args: string[];
+  recordPath: string | null; recordingState: "starting" | "recording" | "finalizing" | "saved" | "error" | null; endedAt: number | null;
 }
 export interface LogEntry { timestamp: number; sessionId: string; serial: string; level: string; message: string }
 export interface Snapshot {

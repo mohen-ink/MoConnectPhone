@@ -1,19 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Activity, CircleCheck, CircleAlert, ListFilter, MonitorSmartphone, Settings2, SlidersHorizontal, Smartphone, X } from "lucide-react";
+import { ArrowLeft, CircleCheck, CircleAlert, Settings2, SlidersHorizontal, Smartphone, X } from "lucide-react";
 import { useBackend } from "./lib/api";
 import { activeSession, type Notice } from "./lib/types";
 import { Button } from "./components/ui";
+import { TitleBar } from "./components/TitleBar";
 import { Devices } from "./pages/Devices";
 import { Profiles } from "./pages/Profiles";
-import { Sessions, Logs } from "./pages/Activity";
+import { Logs } from "./pages/Activity";
 import { Settings } from "./pages/Settings";
 
-type Page = "devices" | "profiles" | "sessions" | "logs" | "settings";
+type Page = "devices" | "profiles" | "logs" | "settings";
 const navigation = [
   { id: "devices", label: "设备", icon: Smartphone },
-  { id: "profiles", label: "投屏方案", icon: SlidersHorizontal },
-  { id: "sessions", label: "会话", icon: Activity },
-  { id: "logs", label: "日志", icon: ListFilter },
+  { id: "profiles", label: "方案", icon: SlidersHorizontal },
   { id: "settings", label: "设置", icon: Settings2 },
 ] as const;
 
@@ -24,7 +23,7 @@ export default function App() {
   const timer = useRef<number | undefined>(undefined);
   const notify: Notice = useCallback((message, tone = "info") => {
     clearTimeout(timer.current); setToast({ message, tone });
-    timer.current = window.setTimeout(() => setToast(null), tone === "error" ? 12000 : 6000);
+    timer.current = window.setTimeout(() => setToast(null), tone === "error" ? 12000 : 5000);
   }, []);
   useEffect(() => () => clearTimeout(timer.current), []);
   useEffect(() => {
@@ -33,12 +32,20 @@ export default function App() {
     apply(); media.addEventListener("change", apply);
     return () => media.removeEventListener("change", apply);
   }, [data?.store.settings.theme]);
-  if (!data) return <div className="startup"><div className="brand-icon"><MonitorSmartphone size={36} /></div><h1>MoConnect</h1>{error ? <><div className="banner error">无法连接桌面后端：{error}</div><p className="hint">请通过 Tauri 桌面入口运行。单独的浏览器页面不提供 adb / scrcpy 功能。</p><Button onClick={() => void reload()}>重新连接</Button></> : <p>正在加载桌面服务…</p>}</div>;
-  const live = data.sessions.filter(activeSession).length;
-  return <div className="app-shell"><aside className="sidebar"><div className="brand"><div className="brand-icon"><MonitorSmartphone size={24} /></div><div><b>MoConnect</b><small>PHONE, MEET DESKTOP</small></div></div>
-    <nav aria-label="主导航">{navigation.map(({ id, label, icon: Icon }) => <button className={page === id ? "active" : ""} onClick={() => setPage(id)} key={id}><Icon size={19} /><span>{label}</span>{id === "sessions" && live > 0 && <em>{live}</em>}</button>)}</nav>
-    <div className="runtime-status"><span className={`status-dot ${data.deviceError || data.runtimeMissing.length ? "bad" : ""}`} /><div><b>{data.deviceError || data.runtimeMissing.length ? "服务需要检查" : "内置运行环境"}</b><small>scrcpy 5.0.1 · bundled adb</small></div><span className="version">v0.1</span></div></aside>
-    <main className="main-content">{page === "devices" && <Devices data={data} notify={notify} />}{page === "profiles" && <Profiles store={data.store} setStore={setStore} notify={notify} />}{page === "sessions" && <Sessions sessions={data.sessions} notify={notify} />}{page === "logs" && <Logs data={data} notify={notify} reload={reload} />}{page === "settings" && <Settings data={data} notify={notify} setStore={setStore} />}</main>
-    {toast && <div role="status" className={`toast ${toast.tone}`}>{toast.tone === "error" ? <CircleAlert size={20} /> : <CircleCheck size={20} />}<p>{toast.message}</p><button aria-label="关闭通知" onClick={() => setToast(null)}><X size={17} /></button></div>}
+  const live = new Set(data?.sessions.filter(activeSession).map(session => session.serial) ?? []).size;
+  return <div className="app-shell">
+    <TitleBar notify={notify} />
+    {data ? <>
+      <div className="app-navigation"><nav aria-label="主导航">{navigation.map(({ id, label, icon: Icon }) => <button type="button" aria-current={page === id || (id === "settings" && page === "logs") ? "page" : undefined} className={page === id || (id === "settings" && page === "logs") ? "active" : ""} onClick={() => setPage(id)} key={id}><Icon size={15} /><span>{label}</span></button>)}</nav>
+        {live > 0 && <span className="live-count"><span className="status-dot" />{live} 台使用中</span>}
+      </div>
+      <main className="main-content">
+        {page === "devices" && <Devices data={data} notify={notify} />}
+        {page === "profiles" && <Profiles store={data.store} setStore={setStore} notify={notify} />}
+        {page === "logs" && <><Button variant="ghost" className="back-button" onClick={() => setPage("settings")}><ArrowLeft size={14} />返回设置</Button><Logs data={data} notify={notify} reload={reload} /></>}
+        {page === "settings" && <Settings data={data} notify={notify} setStore={setStore} onOpenLogs={() => setPage("logs")} />}
+      </main>
+    </> : <main className="startup"><h1>MoConnect</h1>{error ? <><p>暂时无法启动，请重试。</p><Button onClick={() => void reload()}>重试</Button><details className="technical-details"><summary>查看详情</summary><pre className="output">{error}</pre></details></> : <p>正在准备连接…</p>}</main>}
+    {toast && <div role="status" className={`toast ${toast.tone}`}>{toast.tone === "error" ? <CircleAlert size={18} /> : <CircleCheck size={18} />}<p>{toast.message}</p><button aria-label="关闭通知" onClick={() => setToast(null)}><X size={16} /></button></div>}
   </div>;
 }

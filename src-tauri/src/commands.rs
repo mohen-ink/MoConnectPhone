@@ -117,17 +117,72 @@ pub fn save_settings(core: Shared<'_>, settings: Settings) -> Result<Store, Stri
 #[tauri::command]
 pub fn preview_profile(profile: Profile, serial: Option<String>) -> Result<args::Preview, String> { args::build(&profile, serial.as_deref().unwrap_or("<device-serial>")) }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordingOptions {
+    path: String,
+    include_audio: bool,
+}
+
 #[tauri::command]
-pub async fn start_session(core: Shared<'_>, serial: String, profile: Profile, app: AppHandle) -> Result<Session, String> {
+pub async fn start_session(core: Shared<'_>, serial: String, mut profile: Profile, recording: Option<RecordingOptions>, app: AppHandle) -> Result<Session, String> {
+    profile.record.clear();
+    profile.record_format.clear();
+    profile.window = profile.video;
+    if let Some(recording) = recording {
+        if !profile.video { return Err("请先选择带画面的投屏方案，再开始投屏并录制".into()); }
+        let extension = std::path::Path::new(&recording.path).extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+        if !["mp4", "mkv"].contains(&extension.as_str()) { return Err("请选择 mp4 或 mkv 录像文件".into()); }
+        profile.record = recording.path;
+        profile.record_format = extension.clone();
+        profile.audio = recording.include_audio;
+        profile.require_audio = recording.include_audio;
+        if !recording.include_audio { profile.audio_dup = false; }
+        if extension == "mp4" {
+            profile.video_codec = "h264".into();
+            profile.video_encoder.clear();
+            profile.audio_codec = "aac".into();
+        }
+    }
     session::start(core.inner().clone(), app, serial, profile)
+}
+
+#[tauri::command]
+pub fn recording_directory(core: Shared<'_>, app: AppHandle) -> Result<String, String> {
+    let saved = core.store.lock().unwrap().settings.recording_directory.clone();
+    let directory = if !saved.is_empty() && std::path::Path::new(&saved).is_dir() { std::path::PathBuf::from(saved) }
+        else { app.path().video_dir().map_err(|e| format!("无法获取视频文件夹：{e}"))?.join("MoConnect") };
+    std::fs::create_dir_all(&directory).map_err(|e| format!("无法创建录制文件夹，请检查访问权限：{e}"))?;
+    Ok(directory.display().to_string())
+}
+
+#[tauri::command]
+pub async fn reveal_recording(core: Shared<'_>, id: String) -> Result<(), String> {
+    let saved = core.store.lock().unwrap().recordings.iter().find(|r| r.id == id).map(|r| r.path.clone());
+    let path = saved.or_else(|| core.sessions.lock().unwrap().iter().find(|s| s.id == id && s.recording_state.as_deref() == Some("saved")).and_then(|s| s.record_path.clone())).ok_or("没有找到这条录制记录")?;
+    if !std::path::Path::new(&path).is_file() { return Err("文件可能已移动或删除，请到原保存位置查找".into()); }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("explorer.exe").arg(format!("/select,{path}")).creation_flags(0x08000000).spawn().map_err(|e| format!("无法打开文件夹：{e}"))?;
+    }
+    #[cfg(not(windows))]
+    { return Err("当前系统暂不支持定位文件".into()); }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn third_party_licenses(core: Shared<'_>) -> Result<String, String> {
+    tokio::fs::read_to_string(core.runtime.dir.join("LICENSE.txt")).await.map_err(|e| format!("无法读取许可文件：{e}"))
 }
 
 #[tauri::command]
 pub fn stop_session(core: Shared<'_>, id: String, app: AppHandle) -> Result<(), String> { session::stop(&core, &id, &app) }
 
 #[tauri::command]
-pub fn stop_all_sessions(core: Shared<'_>) {
-    for (_, tx) in core.stops.lock().unwrap().drain() { let _ = tx.send(()); }
+pub fn stop_all_sessions(core: Shared<'_>, app: AppHandle) {
+    let ids: Vec<_> = core.stops.lock().unwrap().keys().cloned().collect();
+    for id in ids { let _ = session::stop(&core, &id, &app); }
 }
 
 #[tauri::command]
@@ -150,9 +205,15 @@ pub async fn export_logs(core: Shared<'_>, path: String) -> Result<(), String> {
 }
 
 pub fn shutdown(app: AppHandle) {
-    app.state::<Arc<Core>>().stop_all();
+    let core = app.state::<Arc<Core>>().inner().clone();
+    if core.shutting_down.swap(true, std::sync::atomic::Ordering::SeqCst) { return; }
+    core.stop_all();
     tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+        while core.sessions.lock().unwrap().iter().any(|s| ["starting", "running", "stopping"].contains(&s.status.as_str())) {
+            if tokio::time::Instant::now() >= deadline { break; }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
         app.exit(0);
     });
 }

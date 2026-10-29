@@ -13,10 +13,12 @@
     "windows": [{
       "label": "main",
       "title": "MoConnect",
-      "width": 1220,
-      "height": 820,
-      "minWidth": 980,
-      "minHeight": 680,
+      "width": 760,
+      "height": 560,
+      "minWidth": 640,
+      "minHeight": 460,
+      "decorations": false,
+      "shadow": true,
       "center": true,
       "backgroundColor": "#101318"
     }],

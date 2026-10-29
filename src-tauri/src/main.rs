@@ -6,6 +6,7 @@ mod commands;
 mod core;
 mod model;
 mod pairing;
+mod process;
 mod runtime;
 mod session;
 
@@ -33,19 +34,16 @@ fn main() {
             let core = Core::load(runtime, data).map_err(std::io::Error::other)?;
             app.manage(core.clone());
             let show = MenuItem::with_id(app, "show", "打开 MoConnect", true, None::<&str>)?;
-            let stop = MenuItem::with_id(app, "stop", "停止所有投屏 / 音频会话", true, None::<&str>)?;
+            let stop = MenuItem::with_id(app, "stop", "结束全部投屏与录制", true, None::<&str>)?;
             let exit = MenuItem::with_id(app, "exit", "退出 MoConnect", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show, &stop, &exit])?;
             let mut tray = TrayIconBuilder::with_id("main-tray")
-                .tooltip("MoConnect · Android 投屏与音频")
+                .tooltip("MoConnect · 投屏与录制")
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "show" => show_main(app),
-                    "stop" => {
-                        let core = app.state::<Arc<Core>>();
-                        for (_, tx) in core.stops.lock().unwrap().drain() { let _ = tx.send(()); }
-                    }
+                    "stop" => commands::stop_all_sessions(app.state::<Arc<Core>>(), app.clone()),
                     "exit" => commands::shutdown(app.clone()),
                     _ => {}
                 })
@@ -64,7 +62,8 @@ fn main() {
                 let app = window.app_handle();
                 let core = app.state::<Arc<Core>>();
                 api.prevent_close();
-                if core.store.lock().unwrap().settings.close_to_tray { let _ = window.hide(); }
+                let close_to_tray = core.store.lock().unwrap().settings.close_to_tray;
+                if close_to_tray { let _ = window.hide(); }
                 else { commands::shutdown(app.clone()); }
             }
         })
@@ -75,8 +74,9 @@ fn main() {
             commands::mdns_services, commands::usb_to_wifi, commands::save_profile,
             commands::delete_profile, commands::reset_profiles, commands::forget_device,
             commands::save_settings, commands::preview_profile, commands::start_session,
-            commands::stop_session, commands::stop_all_sessions, commands::query_device,
-            commands::clear_logs, commands::export_logs, commands::exit_app,
+            commands::recording_directory, commands::reveal_recording,
+            commands::third_party_licenses, commands::stop_session, commands::stop_all_sessions,
+            commands::query_device, commands::clear_logs, commands::export_logs, commands::exit_app,
         ])
         .build(tauri::generate_context!())
         .expect("MoConnect 无法初始化，请检查运行时及配置目录");

@@ -89,9 +89,10 @@ pub struct Settings {
     pub close_to_tray: bool,
     pub adb_port: u16,
     pub theme: String,
+    pub recording_directory: String,
 }
 impl Default for Settings {
-    fn default() -> Self { Self { close_to_tray: true, adb_port: 5037, theme: "dark".into() } }
+    fn default() -> Self { Self { close_to_tray: true, adb_port: 5037, theme: "dark".into(), recording_directory: String::new() } }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -102,16 +103,28 @@ pub struct HistoryDevice {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Recording {
+    pub id: String,
+    pub path: String,
+    pub device_name: String,
+    pub started_at: u64,
+    pub finished_at: u64,
+    pub audio_only: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Store {
     pub schema_version: u32,
     pub profiles: Vec<Profile>,
     pub history: Vec<HistoryDevice>,
     pub settings: Settings,
+    pub recordings: Vec<Recording>,
 }
 impl Default for Store {
     fn default() -> Self {
-        Self { schema_version: 1, profiles: presets(), history: Vec::new(), settings: Settings::default() }
+        Self { schema_version: 1, profiles: presets(), history: Vec::new(), settings: Settings::default(), recordings: Vec::new() }
     }
 }
 
@@ -137,6 +150,9 @@ pub struct Session {
     pub status: String,
     pub message: String,
     pub args: Vec<String>,
+    pub record_path: Option<String>,
+    pub recording_state: Option<String>,
+    pub ended_at: Option<u64>,
 }
 
 #[derive(Clone, Serialize)]

@@ -27,6 +27,7 @@ export function useBackend() {
         await Promise.all([
           subscribe<Device[]>("devices-changed", devices => setData(d => d ? { ...d, devices } : d)),
           subscribe<Session[]>("sessions-changed", sessions => setData(d => d ? { ...d, sessions } : d)),
+          subscribe<Store>("store-changed", store => setData(d => d ? { ...d, store } : d)),
           subscribe<string | null>("device-error", deviceError => setData(d => d ? { ...d, deviceError } : d)),
           subscribe<LogEntry>("log-entry", item => setData(d => d ? { ...d, logs: [...d.logs, item].slice(-2000) } : d)),
         ]);
