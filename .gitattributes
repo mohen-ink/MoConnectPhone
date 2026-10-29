@@ -1,0 +1,9 @@
+* text=auto eol=lf
+*.exe binary
+*.dll binary
+*.png binary
+*.ico binary
+*.icns binary
+vendor/scrcpy/scrcpy-server binary
+vendor/scrcpy/*.bat text eol=crlf
+vendor/scrcpy/*.vbs text eol=crlf
