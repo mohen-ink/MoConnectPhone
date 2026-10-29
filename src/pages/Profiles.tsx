@@ -14,7 +14,7 @@ const videoFields: InputSpec[] = [
   { key: "videoBitRate", label: "视频码率", placeholder: "8M" },
   { key: "videoCodec", label: "视频编码", choices: ["h264", "h265", "av1", "vp8", "vp9"].map(x => [x, x]) },
   { key: "videoEncoder", label: "编码器名称", hint: "通常留空；可在设备详情中查看支持的编码器。" },
-  { key: "videoBuffer", label: "画面缓冲（毫秒）", hint: "增加缓冲可改善卡顿，但也会增加延迟。" },
+  { key: "videoBuffer", label: "画面缓冲（毫秒）", hint: "默认 80 毫秒，不代表总延迟；增大可改善卡顿，但会增加延迟。" },
   { key: "orientation", label: "画面旋转", choices: [["0", "不旋转"], ["90", "向右 90°"], ["180", "180°"], ["270", "向左 90°"], ["flip0", "镜像"], ["flip90", "镜像 · 90°"], ["flip180", "镜像 · 180°"], ["flip270", "镜像 · 270°"]] },
   { key: "crop", label: "裁剪区域（宽:高:X:Y）", placeholder: "1080:1920:0:0" },
   { key: "cameraId", label: "摄像头 ID", hint: "使用摄像头时需关闭键鼠控制。" },
@@ -23,7 +23,7 @@ const audioFields: InputSpec[] = [
   { key: "audioSource", label: "声音来源", choices: [["output", "手机声音 · 手机静音"], ["playback", "应用声音 · 手机可同时出声"], ["mic", "麦克风"], ["mic-unprocessed", "麦克风 · 原始"], ["mic-camcorder", "麦克风 · 摄录"], ["mic-voice-recognition", "麦克风 · 语音识别"], ["mic-voice-communication", "麦克风 · 语音通信"], ["voice-call", "通话 · 需设备支持"], ["voice-call-uplink", "通话上行"], ["voice-call-downlink", "通话下行"], ["voice-performance", "演唱 / 混音"]] },
   { key: "audioCodec", label: "音频编码", choices: ["opus", "aac", "flac", "raw"].map(x => [x, x]) },
   { key: "audioBitRate", label: "音频码率", placeholder: "128K" },
-  { key: "audioBuffer", label: "声音缓冲（毫秒）", hint: "默认 50，过低可能导致声音断续。" },
+  { key: "audioBuffer", label: "声音缓冲（毫秒）", hint: "默认 80 毫秒，不代表总延迟；过低可能导致声音断续。" },
 ];
 
 export function Profiles({ store, setStore, notify }: { store: Store; setStore: (store: Store) => void; notify: Notice }) {
