@@ -1,0 +1,43 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "MoConnect",
+  "version": "0.1.0",
+  "identifier": "dev.mohen.moconnect",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [{
+      "label": "main",
+      "title": "MoConnect",
+      "width": 1220,
+      "height": 820,
+      "minWidth": 980,
+      "minHeight": 680,
+      "center": true,
+      "backgroundColor": "#101318"
+    }],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' asset: http://asset.localhost data:; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "shortDescription": "Android 投屏与音频控制台",
+    "category": "Utility",
+    "icon": ["icons/icon.ico", "icons/icon.png"],
+    "resources": { "../vendor/scrcpy/": "runtime/scrcpy/" },
+    "windows": {
+      "webviewInstallMode": { "type": "offlineInstaller", "silent": true },
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": ["SimpChinese", "English"],
+        "displayLanguageSelector": true
+      }
+    }
+  }
+}
