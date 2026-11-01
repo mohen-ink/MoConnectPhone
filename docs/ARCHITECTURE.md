@@ -22,7 +22,7 @@
 
 - `ADB`：随包 `adb.exe` 的绝对路径。
 - `SCRCPY_SERVER_PATH`：随包 `scrcpy-server` 的绝对路径。
-- `ADB_SERVER_SOCKET=tcp:127.0.0.1:<端口>` 和 `ANDROID_ADB_SERVER_PORT`：统一客户端与 scrcpy 的 ADB 服务端口。
+- `ANDROID_ADB_SERVER_PORT`：统一客户端与 scrcpy 的 ADB 服务端口；同时清除 `ADB_SERVER_SOCKET`，否则 adb 会把 `127.0.0.1` 视为远程主机而拒绝自动启动服务。
 - Windows `CREATE_NO_WINDOW`：隐藏控制台黑框，不影响 scrcpy 自身图形窗口。
 
 默认 5037，与其他 adb 客户端共用服务。用户可手动换端口，但不同 server 仍可能争用 USB 设备；不自动杀死或重启 Studio 的 adb 服务，也不宣称版本相同即可保证没有冲突。

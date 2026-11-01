@@ -43,7 +43,7 @@ impl Runtime {
         cmd.current_dir(&self.dir)
             .env("ADB", self.dir.join("adb.exe"))
             .env("SCRCPY_SERVER_PATH", self.dir.join("scrcpy-server"))
-            .env("ADB_SERVER_SOCKET", format!("tcp:127.0.0.1:{port}"))
+            .env_remove("ADB_SERVER_SOCKET")
             .env("ANDROID_ADB_SERVER_PORT", port.to_string())
             .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         #[cfg(windows)]
