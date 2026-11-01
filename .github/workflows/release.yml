@@ -1,0 +1,76 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 校验标签与配置版本一致
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}".TrimStart("v")
+          $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          if ($tag -ne $version) {
+            Write-Error "标签 ${{ github.ref_name }} 与 tauri.conf.json 的 version $version 不一致，请先同步版本号再打标签。"
+          }
+          Write-Output "版本：$version"
+
+      - name: 生成更新日志
+        shell: pwsh
+        run: node scripts/release-notes.mjs "${{ github.ref_name }}" > release-notes.md
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: 下载 WebView2 引导安装器
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path vendor/webview2 | Out-Null
+          Invoke-WebRequest -Uri "https://go.microsoft.com/fwlink/?linkid=2124703" -OutFile vendor/webview2/MicrosoftEdgeWebview2Setup.exe
+
+      - name: 安装前端依赖
+        run: npm ci
+
+      - name: 生成 NSIS 安装包
+        run: npm run package:installer
+
+      - name: 组装便携版
+        shell: pwsh
+        env:
+          PORTABLE_SKIP_BUILD: "1"
+        run: |
+          npm run package:portable
+          $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          Compress-Archive -Path release/MoConnect-portable -DestinationPath "release/MoConnect-$version-portable-x64.zip"
+
+      - name: 发布 Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $installer = "src-tauri/target/release/bundle/nsis/MoConnect_${version}_x64-setup.exe"
+          $portable = "release/MoConnect-$version-portable-x64.zip"
+          gh release create "${{ github.ref_name }}" `
+            --title "MoConnect ${{ github.ref_name }}" `
+            --notes-file release-notes.md `
+            "${installer}#MoConnect ${version} 安装版（NSIS）" `
+            "${portable}#MoConnect ${version} 便携版（免安装 zip）"

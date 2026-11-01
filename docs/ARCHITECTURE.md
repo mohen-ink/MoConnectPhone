@@ -54,7 +54,9 @@ src-tauri/
   src/commands.rs             前端可调用命令
   tauri.conf.json             窗口、资源、安全策略和 NSIS 配置
   capabilities/default.json  桌面权限
-scripts/portable.mjs           绿色目录组装入口（尚未执行）
+scripts/portable.mjs           便携目录组装入口
+scripts/release-notes.mjs      从 CHANGELOG.md 抽取发布说明
+.github/workflows/release.yml  推送 v* 标签时打包并发布 Release
 vendor/scrcpy/                内置 adb 与 scrcpy 预编译运行时
 ```
 
@@ -131,13 +133,13 @@ ADB 密钥仍由 adb 在 Windows 用户目录管理，不额外复制或删除�
 
 ## 8. 打包与离线运行边界
 
-NSIS 通过 Tauri `bundle.resources` 携带完整 scrcpy 目录；`webviewInstallMode` 设为 `offlineInstaller`。这会增大安装包，不能按小型在线引导器的体积估算。安装时无需另行在线下载 WebView2，但构建机首次打包可能需要下载官方离线安装器和打包工具。
+NSIS 通过 Tauri `bundle.resources` 携带完整 scrcpy 目录；`webviewInstallMode` 设为 `downloadBootstrapper`，安装包不内嵌 WebView2 运行时，目标机缺少时由安装程序联网下载引导程序。安装包约 10MB；构建机首次打包需要联网下载打包工具。
 
-绿色版脚本要求本地已有微软 x64 WebView2 离线安装器：
+绿色版脚本默认随包微软 WebView2 引导安装器（约 1.8MB，来自 `go.microsoft.com/fwlink/?linkid=2124703`），放在：
 
-`vendor/webview2/MicrosoftEdgeWebView2RuntimeInstallerX64.exe`
+`vendor/webview2/MicrosoftEdgeWebview2Setup.exe`
 
-也可用环境变量 `WEBVIEW2_OFFLINE_INSTALLER` 指定。脚本不会在缺失时降级为依赖系统环境的包；当前未下载该安装器。脚本构建后复制 exe、内置 scrcpy 和离线安装器，生成 `release/MoConnect-portable/Start-MoConnect.cmd`。首次通过此入口离线安装 WebView2，再运行主程序。该形式免安装主程序，但仍安装 WebView2；并非使用 Fixed WebView2 的完全免安装绿色运行时，用户配置也不写入绿色目录。
+也可用环境变量 `WEBVIEW2_OFFLINE_INSTALLER` 指向离线安装器（约 215MB）以支持完全离线部署。脚本不会在缺失时降级为依赖目标机环境的包。脚本构建后复制 exe、内置 scrcpy 和引导安装器，生成 `release/MoConnect-portable/Start-MoConnect.cmd`。首次通过此入口安装 WebView2，已安装的机器会自动跳过；该形式免安装主程序，但仍安装 WebView2，并非使用 Fixed WebView2 的完全免安装绿色运行时，用户配置也不写入绿色目录。
 
 Windows SDK / MSVC C++ 构建工具、Rust、Node 只属于开发机需求，目标电脑无需安装 Node、Rust、Java、Android Studio 或独立 adb。当前未检查本机 C++ 工具链能否构建。
 
@@ -154,7 +156,7 @@ npm run desktop
 # 生成 NSIS 安装包
 npm run package:installer
 
-# 提供 WebView2 离线安装器后生成绿色目录
+# 生成便携目录（需先放入 WebView2 引导器，见第 8 节）
 npm run package:portable
 ```
 
