@@ -34,7 +34,7 @@
     "icon": ["icons/icon.ico", "icons/icon.png"],
     "resources": { "../vendor/scrcpy/": "runtime/scrcpy/" },
     "windows": {
-      "webviewInstallMode": { "type": "offlineInstaller", "silent": true },
+      "webviewInstallMode": { "type": "downloadBootstrapper", "silent": true },
       "nsis": {
         "installMode": "currentUser",
         "languages": ["SimpChinese", "English"],
