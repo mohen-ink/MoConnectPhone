@@ -131,15 +131,34 @@ impl Runtime {
     }
 
     #[cfg(target_os = "macos")]
-    pub fn spawn_adb_server(&self, port: u16) -> Result<std::process::Child, String> {
+    pub fn spawn_adb_server(&self, port: u16, stderr_buf: std::sync::Arc<std::sync::Mutex<String>>) -> Result<std::process::Child, String> {
+        use std::io::Read;
         // 保持为应用的直接子进程，避免 fork-server 脱离本地网络权限归属。
         let port = port.to_string();
-        std::process::Command::new(self.dir.join(ADB_BIN))
+        stderr_buf.lock().unwrap().clear();
+        let mut child = std::process::Command::new(self.dir.join(ADB_BIN))
             .args(["-P", &port, "nodaemon", "server"])
             .current_dir(&self.dir)
-            .env("ANDROID_ADB_SERVER_PORT", &port).env_remove("ADB_SERVER_SOCKET")
-            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
-            .spawn().map_err(|e| format!("无法启动 ADB 服务：{e}"))
+            .env("ANDROID_ADB_SERVER_PORT", &port)
+            .env_remove("ADB_SERVER_SOCKET")
+            .env_remove("ANDROID_ADB_SERVER_ADDRESS")
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped())
+            .spawn().map_err(|e| format!("无法启动 ADB 服务：{e}"))?;
+        if let Some(mut stderr) = child.stderr.take() {
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 256];
+                while let Ok(n) = stderr.read(&mut buf) {
+                    if n == 0 { break; }
+                    let mut out = stderr_buf.lock().unwrap();
+                    if out.len() < 1024 {
+                        let text = String::from_utf8_lossy(&buf[..n]);
+                        let remain = 1024 - out.len();
+                        out.extend(text.chars().take(remain));
+                    }
+                }
+            });
+        }
+        Ok(child)
     }
 
     #[cfg(any(windows, target_os = "macos"))]
@@ -150,7 +169,9 @@ impl Runtime {
         if !owned_adb_running(&adb) { return; }
         let mut cmd = std::process::Command::new(adb);
         cmd.arg("kill-server").current_dir(&self.dir)
-            .env("ANDROID_ADB_SERVER_PORT", port.to_string()).env_remove("ADB_SERVER_SOCKET")
+            .env("ANDROID_ADB_SERVER_PORT", port.to_string())
+            .env_remove("ADB_SERVER_SOCKET")
+            .env_remove("ANDROID_ADB_SERVER_ADDRESS")
             .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         #[cfg(windows)]
         cmd.creation_flags(0x08000000);
@@ -176,6 +197,7 @@ impl Runtime {
             .env("ADB", self.dir.join(ADB_BIN))
             .env("SCRCPY_SERVER_PATH", self.dir.join("scrcpy-server"))
             .env_remove("ADB_SERVER_SOCKET")
+            .env_remove("ANDROID_ADB_SERVER_ADDRESS")
             .env("ANDROID_ADB_SERVER_PORT", port.to_string())
             .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         #[cfg(windows)]

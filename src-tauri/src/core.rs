@@ -1,5 +1,5 @@
 use crate::{model::*, runtime::Runtime};
-use std::{collections::{HashMap, VecDeque}, path::PathBuf, sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex}};
+use std::{collections::{HashMap, VecDeque}, path::PathBuf, sync::{atomic::{AtomicBool, AtomicUsize, Ordering}, Arc, Mutex}};
 use tauri::{AppHandle, Emitter};
 use tokio::sync::oneshot;
 
@@ -11,6 +11,9 @@ pub struct Core {
     pub adb_ready: tokio::sync::Mutex<Option<u16>>,
     #[cfg(target_os = "macos")]
     pub adb_server: Mutex<Option<std::process::Child>>,
+    #[cfg(target_os = "macos")]
+    pub adb_server_stderr: Arc<Mutex<String>>,
+    pairing_busy: AtomicUsize,
     pub runtime: Runtime,
     pub data_dir: PathBuf,
     pub store: Mutex<Store>,
@@ -45,12 +48,29 @@ impl Core {
             adb_ready: tokio::sync::Mutex::new(None), runtime, data_dir, store: Mutex::new(store),
             #[cfg(target_os = "macos")]
             adb_server: Mutex::new(None),
+            #[cfg(target_os = "macos")]
+            adb_server_stderr: Arc::new(Mutex::new(String::new())),
+            pairing_busy: AtomicUsize::new(0),
             devices: Mutex::new(Vec::new()), device_error: Mutex::new(None), sessions: Mutex::new(Vec::new()),
             stops: Mutex::new(HashMap::new()), pairing: Mutex::new(HashMap::new()),
             pair_progress: Mutex::new(HashMap::new()), logs: Mutex::new(VecDeque::new()) }))
     }
 
     pub fn port(&self) -> u16 { self.store.lock().unwrap().settings.adb_port }
+
+    pub fn begin_pairing_guard(&self) -> PairingGuard<'_> {
+        self.pairing_busy.fetch_add(1, Ordering::SeqCst);
+        PairingGuard { core: self }
+    }
+
+    pub fn is_pairing_busy(&self) -> bool {
+        self.pairing_busy.load(Ordering::SeqCst) > 0
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn adb_server_error(&self) -> String {
+        self.adb_server_stderr.lock().unwrap().trim().to_string()
+    }
 
     #[cfg(target_os = "macos")]
     pub fn stop_adb_child(&self) {
@@ -113,5 +133,15 @@ impl Core {
     pub fn stop_all(&self) {
         for (_, tx) in self.stops.lock().unwrap().drain() { let _ = tx.send(()); }
         for (_, tx) in self.pairing.lock().unwrap().drain() { let _ = tx.send(()); }
+    }
+}
+
+pub struct PairingGuard<'a> {
+    core: &'a Core,
+}
+
+impl Drop for PairingGuard<'_> {
+    fn drop(&mut self) {
+        self.core.pairing_busy.fetch_sub(1, Ordering::SeqCst);
     }
 }
