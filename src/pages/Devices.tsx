@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { join } from "@tauri-apps/api/path";
 import { save } from "@tauri-apps/plugin-dialog";
 import { Play, Plus, RefreshCw, Smartphone, Square, Wifi, Cable, Info, Unplug, MoreHorizontal, Circle, FolderOpen, Headphones } from "lucide-react";
 import { call } from "../lib/api";
@@ -59,9 +60,15 @@ export function Devices({ data, notify }: { data: Snapshot; notify: Notice }) {
     if (!recordSerial || !recordModel) return;
     let cancelled = false;
     const name = recordModel.replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").slice(0, 60) || "手机";
-    void call<string>("recording_directory").then(directory => {
-      if (!cancelled) setRecord(current => current && !current.path ? { ...current, path: `${directory}\\${name}_${timestamp()}.mp4` } : current);
-    }).catch(() => { if (!cancelled) setPathError("无法准备默认保存位置，请点击“更改”选择录像文件。"); });
+    void (async () => {
+      try {
+        const directory = await call<string>("recording_directory");
+        const target = await join(directory, `${name}_${timestamp()}.mp4`);
+        if (!cancelled) setRecord(current => current && !current.path ? { ...current, path: target } : current);
+      } catch {
+        if (!cancelled) setPathError("无法准备默认保存位置，请点击“更改”选择录像文件。");
+      }
+    })();
     return () => { cancelled = true; };
   }, [recordSerial, recordModel]);
   const stop = (session: Session) => void run(session.id, async () => { await call("stop_session", { id: session.id }); });
@@ -73,7 +80,7 @@ export function Devices({ data, notify }: { data: Snapshot; notify: Notice }) {
   return <>
     <div className="page-heading"><h1>设备</h1><div className="actions">
       {active.length > 1 && <Button variant="ghost" onClick={() => setConfirmStop(true)}>停止全部</Button>}
-      <Button busy={busy === "refresh"} title="刷新设备" aria-label="刷新设备" onClick={() => void run("refresh", async () => { await call("refresh_devices"); })}><RefreshCw size={15} /></Button>
+      <Button disabled={!!busy} title="刷新设备" aria-label="刷新设备" onClick={() => void run("refresh", async () => { await call("refresh_devices"); })}><RefreshCw size={15} className={busy === "refresh" ? "spin" : ""} /></Button>
       <Button variant="primary" onClick={() => setAdding(true)}><Plus size={16} />连接手机</Button>
     </div></div>
     {data.deviceError && <details className="banner error"><summary>暂时无法查找手机，请检查连接后刷新。</summary><p>{data.deviceError}</p></details>}
@@ -100,7 +107,7 @@ export function Devices({ data, notify }: { data: Snapshot; notify: Notice }) {
           {!current && failed?.recordingState === "error" && <p className="text-error recording-note">{failed.message}</p>}
         </article>;
       })}</div>}
-    {records.length > 0 && <section className="recording-history"><div className="section-heading"><h2>最近录制</h2>{data.store.recordings.length > 4 && <Button variant="ghost" onClick={() => setShowAll(!showAll)}>{showAll ? "收起" : "查看全部"}</Button>}</div>{records.map(item => <div className="recording-file" key={item.id}>{item.audioOnly ? <Headphones size={17} className="muted" /> : <Circle size={17} className="muted" />}<div className="grow"><b title={item.path}>{fileName(item.path)}</b><small>{item.deviceName} · {new Date(item.finishedAt * 1000).toLocaleString()} · {duration(item.startedAt, item.finishedAt)}</small></div><Button variant="ghost" aria-label={`打开 ${fileName(item.path)} 所在文件夹`} title="打开所在文件夹" busy={busy === item.id} onClick={() => void run(item.id, async () => { await call("reveal_recording", { id: item.id }); })}><FolderOpen size={16} /></Button></div>)}</section>}
+    {records.length > 0 && <section className="recording-history"><div className="section-heading"><h2>最近录制</h2>{data.store.recordings.length > 4 && <Button variant="ghost" onClick={() => setShowAll(!showAll)}>{showAll ? "收起" : "查看全部"}</Button>}</div>{records.map(item => <div className="recording-file" key={item.id}>{item.audioOnly ? <Headphones size={17} className="muted" /> : <Circle size={17} className="muted" />}<div className="grow"><b title={item.path}>{fileName(item.path)}</b><small>{item.deviceName} · {new Date(item.finishedAt * 1000).toLocaleString()} · {duration(item.startedAt, item.finishedAt)}</small></div><Button variant="ghost" aria-label={`打开 ${fileName(item.path)} 所在文件夹`} title="打开所在文件夹" busy={busy === item.id} onClick={() => void run(item.id, async () => { await call("reveal_recording", { id: item.id }); })}>{busy !== item.id && <FolderOpen size={16} />}</Button></div>)}</section>}
     {adding && <PairingDialog devices={data.devices} notify={notify} onClose={() => setAdding(false)} />}
     {record && <Modal title="投屏并录制" onClose={() => { if (!busy) setRecord(null); }}>
       <Field label="声音"><select value={record.includeAudio ? "yes" : "no"} disabled={!!busy} onChange={e => setRecord({ ...record, includeAudio: e.target.value === "yes" })}><option value="yes">手机画面与声音</option><option value="no">仅手机画面</option></select></Field>

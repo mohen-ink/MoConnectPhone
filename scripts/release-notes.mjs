@@ -11,7 +11,7 @@ if (!version) {
 
 const text = await readFile(path.join(root, "CHANGELOG.md"), "utf8");
 const escaped = version.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-const start = new RegExp(`^##\\s*\\[${escaped}\\]`);
+const start = new RegExp(`^##\\s*\\[v?${escaped}\\]`);
 const anySection = /^##\s*\[/;
 const lines = text.split(/\r?\n/);
 

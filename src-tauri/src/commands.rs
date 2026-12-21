@@ -1,4 +1,5 @@
-use crate::{adb, args, core::Core, model::*, pairing, runtime::RuntimeInfo, session};
+use crate::{adb, args, core::Core, model::*, pairing, runtime::{RuntimeInfo, SCRCPY_BIN}, session};
+use crate::updater::{self, UpdateInfo};
 use serde::Serialize;
 use std::sync::Arc;
 use tauri::{AppHandle, Manager, State};
@@ -8,6 +9,8 @@ type Shared<'a> = State<'a, Arc<Core>>;
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
+    pub app_version: String,
+    pub system_proxy: Option<String>,
     store: Store,
     devices: Vec<Device>,
     sessions: Vec<Session>,
@@ -21,6 +24,8 @@ pub struct Snapshot {
 #[tauri::command]
 pub fn snapshot(core: Shared<'_>) -> Snapshot {
     Snapshot {
+        app_version: env!("CARGO_PKG_VERSION").to_string(),
+        system_proxy: updater::detect_system_proxy(),
         store: core.store.lock().unwrap().clone(), devices: core.devices.lock().unwrap().clone(),
         sessions: core.sessions.lock().unwrap().clone(), logs: core.logs.lock().unwrap().iter().cloned().collect(),
         device_error: core.device_error.lock().unwrap().clone(), runtime_directory: core.runtime.dir.display().to_string(),
@@ -31,7 +36,7 @@ pub fn snapshot(core: Shared<'_>) -> Snapshot {
 #[tauri::command]
 pub async fn runtime_info(core: Shared<'_>) -> Result<RuntimeInfo, String> {
     let adb_version = adb::run(&core, vec!["version".into()], 8).await?;
-    let scrcpy_version = core.runtime.run("scrcpy.exe", &["--version".into()], core.port(), 8, None).await?;
+    let scrcpy_version = core.runtime.run(SCRCPY_BIN, &["--version".into()], core.port(), 8, None).await?;
     Ok(RuntimeInfo { directory: core.runtime.dir.display().to_string(), missing: core.runtime.missing.clone(),
         adb_version, scrcpy_version, data_directory: core.data_dir.display().to_string() })
 }
@@ -106,12 +111,34 @@ pub fn reset_profiles(core: Shared<'_>) -> Result<Store, String> { core.save(|s|
 pub fn forget_device(core: Shared<'_>, address: String) -> Result<Store, String> { core.save(|s| s.history.retain(|d| d.address != address)) }
 
 #[tauri::command]
-pub fn save_settings(core: Shared<'_>, settings: Settings) -> Result<Store, String> {
+pub fn save_settings(core: Shared<'_>, mut settings: Settings) -> Result<Store, String> {
+    settings.update_proxy = updater::validate_proxy(&settings.update_proxy_mode, &settings.update_proxy)?.to_owned();
     if settings.adb_port < 1024 { return Err("ADB 端口须在 1024–65535 之间".into()); }
     if !["dark", "light", "system"].contains(&settings.theme.as_str()) { return Err("主题设置无效".into()); }
     if settings.adb_port != core.port() && !core.stops.lock().unwrap().is_empty() { return Err("更换 ADB 端口前请先停止所有会话".into()); }
     if settings.adb_port != core.port() && !core.pairing.lock().unwrap().is_empty() { return Err("更换 ADB 端口前请先取消二维码配对".into()); }
     core.save(|s| s.settings = settings)
+}
+
+#[tauri::command]
+pub async fn test_update_proxy(mode: String, proxy: String) -> Result<u64, String> {
+    updater::test_proxy(&mode, &proxy).await
+}
+
+#[tauri::command]
+pub async fn check_update(core: Shared<'_>, mode: String, proxy: String) -> Result<UpdateInfo, String> {
+    let info = updater::check(&mode, &proxy).await?;
+    *core.pending_update.lock().unwrap() = Some(info.clone());
+    Ok(info)
+}
+
+#[tauri::command]
+pub async fn install_update(core: Shared<'_>, app: AppHandle, version: String, mode: String, proxy: String) -> Result<(), String> {
+    // 安装链接与校验清单只使用后端从本仓库获取的结果。
+    let info = core.pending_update.lock().unwrap().as_ref()
+        .filter(|info| info.has_update && info.latest_version == version)
+        .cloned().ok_or("请重新检查更新")?;
+    updater::install(core.inner().clone(), app, info, &mode, &proxy).await
 }
 
 #[tauri::command]
@@ -166,14 +193,24 @@ pub async fn reveal_recording(core: Shared<'_>, id: String) -> Result<(), String
         use std::os::windows::process::CommandExt;
         std::process::Command::new("explorer.exe").arg(format!("/select,{path}")).creation_flags(0x08000000).spawn().map_err(|e| format!("无法打开文件夹：{e}"))?;
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open").arg("-R").arg(&path).spawn().map_err(|e| format!("无法在访达中显示文件：{e}"))?;
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     { return Err("当前系统暂不支持定位文件".into()); }
     Ok(())
 }
 
 #[tauri::command]
 pub async fn third_party_licenses(core: Shared<'_>) -> Result<String, String> {
-    tokio::fs::read_to_string(core.runtime.dir.join("LICENSE.txt")).await.map_err(|e| format!("无法读取许可文件：{e}"))
+    for name in ["LICENSE.txt", "LICENSE"] {
+        let path = core.runtime.dir.join(name);
+        if path.is_file() {
+            return tokio::fs::read_to_string(path).await.map_err(|e| format!("无法读取许可文件：{e}"));
+        }
+    }
+    Err("未找到内置许可文件".into())
 }
 
 #[tauri::command]
@@ -192,7 +229,7 @@ pub async fn query_device(core: Shared<'_>, serial: String, kind: String) -> Res
         _ => return Err("不支持的设备信息类型".into()),
     };
     if serial.starts_with('-') || serial.is_empty() { return Err("设备序列号无效".into()); }
-    core.runtime.run("scrcpy.exe", &["--serial".into(), serial, flag.into(), "--pause-on-exit=false".into()], core.port(), 40, None).await
+    core.runtime.run(SCRCPY_BIN, &["--serial".into(), serial, flag.into(), "--pause-on-exit=false".into()], core.port(), 40, None).await
 }
 
 #[tauri::command]
@@ -200,7 +237,8 @@ pub fn clear_logs(core: Shared<'_>) { core.logs.lock().unwrap().clear(); }
 
 #[tauri::command]
 pub async fn export_logs(core: Shared<'_>, path: String) -> Result<(), String> {
-    let text = core.logs.lock().unwrap().iter().map(|l| format!("{} [{}] [{}] {}", l.timestamp, l.level, l.serial, l.message)).collect::<Vec<_>>().join("\r\n");
+    let sep = if cfg!(windows) { "\r\n" } else { "\n" };
+    let text = core.logs.lock().unwrap().iter().map(|l| format!("{} [{}] [{}] {}", l.timestamp, l.level, l.serial, l.message)).collect::<Vec<_>>().join(sep);
     tokio::fs::write(path, text).await.map_err(|e| format!("日志导出失败：{e}"))
 }
 
@@ -214,6 +252,10 @@ pub fn shutdown(app: AppHandle) {
             if tokio::time::Instant::now() >= deadline { break; }
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
+        let _ = tokio::task::spawn_blocking({
+            let c = core.clone();
+            move || c.cleanup_owned_adb()
+        }).await;
         app.exit(0);
     });
 }

@@ -2,32 +2,51 @@ name: Release
 
 on:
   push:
-    tags:
-      - "v*"
+    tags: ["v*.*.*"]
 
 permissions:
   contents: write
 
 jobs:
-  release:
-    runs-on: windows-latest
-
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.check.outputs.version }}
     steps:
       - uses: actions/checkout@v4
 
       - name: 校验标签与配置版本一致
-        shell: pwsh
+        id: check
         run: |
-          $tag = "${{ github.ref_name }}".TrimStart("v")
-          $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
-          if ($tag -ne $version) {
-            Write-Error "标签 ${{ github.ref_name }} 与 tauri.conf.json 的 version $version 不一致，请先同步版本号再打标签。"
-          }
-          Write-Output "版本：$version"
+          if [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "发布标签必须符合 v主版本.次版本.修订号 格式，例如 v0.1.0。" >&2
+            exit 1
+          fi
+          VERSION="${GITHUB_REF_NAME#v}"
+          python3 - "$VERSION" <<'PY'
+          import json
+          import sys
+          import tomllib
+          from pathlib import Path
 
-      - name: 生成更新日志
-        shell: pwsh
-        run: node scripts/release-notes.mjs "${{ github.ref_name }}" > release-notes.md
+          expected = sys.argv[1]
+          for name in ("src-tauri/tauri.conf.json", "package.json", "src-tauri/Cargo.toml"):
+              text = Path(name).read_text(encoding="utf-8")
+              config = tomllib.loads(text)["package"] if name.endswith(".toml") else json.loads(text)
+              if config["version"] != expected:
+                  sys.exit(f"{name} 的版本 {config['version']} 与标签 v{expected} 不一致。")
+          PY
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "版本：${VERSION}"
+
+      - name: 校验更新日志包含当前版本
+        run: node scripts/release-notes.mjs "${{ github.ref_name }}" >/dev/null
+
+  build-windows:
+    needs: prepare
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
 
       - uses: actions/setup-node@v4
         with:
@@ -58,19 +77,100 @@ jobs:
           PORTABLE_SKIP_BUILD: "1"
         run: |
           npm run package:portable
-          $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $version = "${{ needs.prepare.outputs.version }}"
           Compress-Archive -Path release/MoConnect-portable -DestinationPath "release/MoConnect-$version-portable-x64.zip"
 
-      - name: 发布 Release
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: 上传 Windows 产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-dist
+          path: |
+            src-tauri/target/release/bundle/nsis/MoConnect_${{ needs.prepare.outputs.version }}_x64-setup.exe
+            release/MoConnect-${{ needs.prepare.outputs.version }}-portable-x64.zip
+          if-no-files-found: error
+
+  build-macos:
+    needs: prepare
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: aarch64
+            target: aarch64-apple-darwin
+          - arch: x64
+            target: x86_64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          key: macos-${{ matrix.arch }}
+
+      - name: 安装前端依赖
+        run: npm ci
+
+      - name: 生成 macOS 安装包（${{ matrix.arch }}）
         run: |
-          $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
-          $installer = "src-tauri/target/release/bundle/nsis/MoConnect_${version}_x64-setup.exe"
-          $portable = "release/MoConnect-$version-portable-x64.zip"
-          gh release create "${{ github.ref_name }}" `
-            --title "MoConnect ${{ github.ref_name }}" `
-            --notes-file release-notes.md `
-            "${installer}#MoConnect ${version} 安装版（NSIS）" `
-            "${portable}#MoConnect ${version} 便携版（免安装 zip）"
+          chmod +x vendor/scrcpy-macos-*/scrcpy vendor/scrcpy-macos-*/adb
+          npm run package:installer -- --target ${{ matrix.target }}
+
+      - name: 上传 macOS 产物（${{ matrix.arch }}）
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-${{ matrix.arch }}-dist
+          path: src-tauri/target/${{ matrix.target }}/release/bundle/dmg/MoConnect_${{ needs.prepare.outputs.version }}_${{ matrix.arch }}.dmg
+          if-no-files-found: error
+
+  publish:
+    needs: [prepare, build-windows, build-macos]
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 生成更新日志
+        run: node scripts/release-notes.mjs "${{ github.ref_name }}" > release-notes.md
+
+      - name: 下载全部构建产物
+        uses: actions/download-artifact@v4
+        with:
+          path: dist-release
+          merge-multiple: true
+
+      - name: 整理 Windows 产物并生成 SHA256 校验清单
+        working-directory: dist-release
+        run: |
+          # Windows 产物从两个目录一起上传，下载后保留了相对路径。
+          mv "src-tauri/target/release/bundle/nsis/MoConnect_${VERSION}_x64-setup.exe" \
+            "release/MoConnect-${VERSION}-portable-x64.zip" .
+          sha256sum \
+            "MoConnect_${VERSION}_x64-setup.exe" \
+            "MoConnect-${VERSION}-portable-x64.zip" \
+            "MoConnect_${VERSION}_aarch64.dmg" \
+            "MoConnect_${VERSION}_x64.dmg" > SHA256SUMS.txt
+
+      - name: 发布 Release
+        run: |
+          gh release create "${{ github.ref_name }}" \
+            --verify-tag \
+            --title "MoConnect ${{ github.ref_name }}" \
+            --notes-file release-notes.md \
+            "dist-release/MoConnect_${VERSION}_x64-setup.exe#MoConnect ${VERSION} Windows 安装版（NSIS）" \
+            "dist-release/MoConnect-${VERSION}-portable-x64.zip#MoConnect ${VERSION} Windows 便携版（免安装 zip）" \
+            "dist-release/MoConnect_${VERSION}_aarch64.dmg#MoConnect ${VERSION} macOS（Apple Silicon / M 系列）" \
+            "dist-release/MoConnect_${VERSION}_x64.dmg#MoConnect ${VERSION} macOS（Intel）" \
+            "dist-release/SHA256SUMS.txt#SHA256 校验清单"

@@ -44,7 +44,10 @@ export interface Profile {
   verbosity: string;
   extraArgs: string[];
 }
-export interface Settings { closeToTray: boolean; adbPort: number; theme: string; recordingDirectory: string }
+export interface Settings {
+  closeToTray: boolean; adbPort: number; theme: string; recordingDirectory: string;
+  updateProxyMode: "auto" | "off" | "custom"; updateProxy: string;
+}
 export interface HistoryDevice { address: string; alias: string }
 export interface Recording { id: string; path: string; deviceName: string; startedAt: number; finishedAt: number; audioOnly: boolean }
 export interface Store { schemaVersion: number; profiles: Profile[]; history: HistoryDevice[]; settings: Settings; recordings: Recording[] }
@@ -56,8 +59,18 @@ export interface Session {
 }
 export interface LogEntry { timestamp: number; sessionId: string; serial: string; level: string; message: string }
 export interface Snapshot {
+  appVersion: string;
+  systemProxy: string | null;
   store: Store; devices: Device[]; sessions: Session[]; logs: LogEntry[]; deviceError: string | null;
   runtimeDirectory: string; runtimeMissing: string[]; dataDirectory: string;
+}
+export interface UpdateInfo {
+  currentVersion: string; latestVersion: string; hasUpdate: boolean; notes: string;
+  releaseUrl: string; publishedAt: string; assetName: string; assetUrl: string; assetSize: number;
+  sha256Url: string | null; installMode: "dmg" | "nsis" | "portable";
+}
+export interface UpdateProgress {
+  phase: "downloading" | "verifying" | "installing"; downloaded: number; total: number;
 }
 export interface RuntimeInfo {
   directory: string; missing: string[]; adbVersion: string; scrcpyVersion: string; dataDirectory: string;

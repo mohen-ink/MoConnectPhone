@@ -83,6 +83,8 @@ pub fn presets() -> Vec<Profile> {
     vec![standard, gaming, quality, audio]
 }
 
+fn default_proxy_mode() -> String { "auto".into() }
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
@@ -90,9 +92,16 @@ pub struct Settings {
     pub adb_port: u16,
     pub theme: String,
     pub recording_directory: String,
+    #[serde(default = "default_proxy_mode")]
+    pub update_proxy_mode: String,
+    #[serde(default)]
+    pub update_proxy: String,
 }
 impl Default for Settings {
-    fn default() -> Self { Self { close_to_tray: true, adb_port: 5037, theme: "dark".into(), recording_directory: String::new() } }
+    fn default() -> Self {
+        Self { close_to_tray: true, adb_port: 5037, theme: "dark".into(), recording_directory: String::new(),
+            update_proxy_mode: default_proxy_mode(), update_proxy: String::new() }
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]

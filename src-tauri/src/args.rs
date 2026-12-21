@@ -110,6 +110,6 @@ pub fn build(p: &Profile, serial: &str) -> Result<Preview, String> {
         }
         a.push(arg.clone());
     }
-    let command = format!("scrcpy.exe {}", a.iter().map(|s| format!("\"{}\"", s.replace('"', "\\\""))).collect::<Vec<_>>().join(" "));
+    let command = format!("{} {}", crate::runtime::SCRCPY_BIN, a.iter().map(|s| format!("\"{}\"", s.replace('"', "\\\""))).collect::<Vec<_>>().join(" "));
     Ok(Preview { args: a, command })
 }

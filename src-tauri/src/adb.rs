@@ -1,6 +1,6 @@
-use crate::{core::Core, model::*};
+use crate::{core::Core, model::*, runtime::ADB_BIN};
 use serde::Serialize;
-use std::{net::{IpAddr, SocketAddr}, sync::Arc, time::Duration};
+use std::{net::{IpAddr, SocketAddr}, sync::{atomic::Ordering, Arc}, time::Duration};
 use tauri::{AppHandle, Emitter};
 
 pub fn endpoint(value: &str) -> Result<String, String> {
@@ -12,8 +12,66 @@ pub fn endpoint(value: &str) -> Result<String, String> {
     Ok(addr.to_string())
 }
 
+#[cfg(target_os = "macos")]
+async fn ensure_server(core: &Core) -> Result<u16, String> {
+    use std::net::TcpStream;
+    use tokio::time::{sleep_until, Instant};
+
+    let mut ready = core.adb_ready.lock().await;
+    if core.shutting_down.load(Ordering::SeqCst) { return Err("软件正在退出，请稍候".into()); }
+    let port = core.port();
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let probe = Duration::from_millis(200);
+    if TcpStream::connect_timeout(&addr, probe).is_ok() {
+        if *ready != Some(port) { core.stop_adb_child(); }
+        *ready = Some(port);
+        return Ok(port);
+    }
+
+    core.stop_adb_child();
+    {
+        let mut server = core.adb_server.lock().unwrap();
+        if core.shutting_down.load(Ordering::SeqCst) { return Err("软件正在退出，请稍候".into()); }
+        *server = Some(core.runtime.spawn_adb_server(port)?);
+        *ready = Some(port);
+    }
+    let deadline = Instant::now() + Duration::from_secs(4);
+    loop {
+        {
+            let mut server = core.adb_server.lock().unwrap();
+            let child = server.as_mut().ok_or("ADB 服务已停止")?;
+            if let Some(status) = child.try_wait().map_err(|e| format!("无法检查 ADB 服务：{e}"))? {
+                *server = None;
+                return Err(format!("ADB 服务提前退出（{status}）"));
+            }
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            core.stop_adb_child();
+            return Err(format!("ADB 服务启动超时，端口 {port} 未就绪"));
+        }
+        if TcpStream::connect_timeout(&addr, probe.min(remaining)).is_ok() { return Ok(port); }
+        sleep_until(deadline.min(Instant::now() + Duration::from_millis(50))).await;
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+async fn ensure_server(core: &Core) -> Result<u16, String> {
+    if core.shutting_down.load(Ordering::SeqCst) { return Err("软件正在退出，请稍候".into()); }
+    let mut ready = core.adb_ready.lock().await;
+    if core.shutting_down.load(Ordering::SeqCst) { return Err("软件正在退出，请稍候".into()); }
+    let port = core.port();
+    if *ready != Some(port) {
+        core.runtime.run(ADB_BIN, &["start-server".into()], port, 8, None).await?;
+        *ready = Some(port);
+        if core.shutting_down.load(Ordering::SeqCst) { return Err("软件正在退出，请稍候".into()); }
+    }
+    Ok(port)
+}
+
 pub async fn run(core: &Core, args: Vec<String>, timeout: u64) -> Result<String, String> {
-    core.runtime.run("adb.exe", &args, core.port(), timeout, None).await
+    let port = ensure_server(core).await?;
+    core.runtime.run(ADB_BIN, &args, port, timeout, None).await
 }
 
 pub fn devices(text: &str) -> Vec<Device> {
@@ -51,7 +109,7 @@ pub async fn refresh(core: &Core, app: &AppHandle) -> Result<Vec<Device>, String
 
 pub fn watch(core: Arc<Core>, app: AppHandle) {
     tauri::async_runtime::spawn(async move {
-        loop {
+        while !core.shutting_down.load(Ordering::SeqCst) {
             let _ = refresh(&core, &app).await;
             tokio::time::sleep(Duration::from_secs(3)).await;
         }
@@ -59,12 +117,32 @@ pub fn watch(core: Arc<Core>, app: AppHandle) {
 }
 
 pub async fn mdns(core: &Core) -> Result<Vec<MdnsService>, String> {
-    let text = run(core, vec!["mdns".into(), "services".into()], 8).await?;
-    Ok(text.lines().filter_map(|line| {
-        let p: Vec<_> = line.split_whitespace().collect();
-        if p.len() < 3 || !p[1].starts_with("_adb-") { return None; }
-        Some(MdnsService { name: p[0].into(), kind: p[1].into(), address: p[2].into() })
-    }).collect())
+    let list: Vec<MdnsService> = match run(core, vec!["mdns".into(), "services".into()], 8).await {
+        Ok(text) => text.lines().filter_map(|line| {
+            let p: Vec<_> = line.split_whitespace().collect();
+            if p.len() < 3 || !p[1].starts_with("_adb-") { return None; }
+            Some(MdnsService { name: p[0].into(), kind: p[1].trim_end_matches('.').into(), address: p[2].into() })
+        }).collect(),
+        Err(e) => {
+            #[cfg(target_os = "macos")]
+            { let _ = e; Vec::new() }
+            #[cfg(not(target_os = "macos"))]
+            { return Err(e); }
+        }
+    };
+    #[cfg(target_os = "macos")]
+    let list = {
+        let mut list = list;
+        if let Ok(bonjour) = tokio::task::spawn_blocking(crate::mdns_macos::discover_all).await {
+            for item in bonjour {
+                if !list.iter().any(|s| s.name == item.name && s.kind == item.kind && s.address == item.address) {
+                    list.push(item);
+                }
+            }
+        }
+        list
+    };
+    Ok(list)
 }
 
 pub async fn connect(core: &Core, address: &str) -> Result<String, String> {
@@ -80,14 +158,62 @@ pub async fn connect(core: &Core, address: &str) -> Result<String, String> {
 #[serde(rename_all = "camelCase")]
 pub struct PairResult { pub paired: bool, pub connected: bool, pub message: String, pub address: Option<String> }
 
+pub async fn pair_with_password(core: &Core, address: &str, password: &str, timeout: u64) -> Result<(), String> {
+    let port = ensure_server(core).await?;
+    let result = core.runtime.run(ADB_BIN, &["pair".into(), address.into()], port, timeout, Some(format!("{password}\n"))).await;
+    let text = match result {
+        Ok(text) if text.to_ascii_lowercase().contains("successfully paired") => return Ok(()),
+        Ok(text) | Err(text) => text,
+    };
+    let reason = text.lines().find(|line| {
+        let line = line.to_ascii_lowercase();
+        ["protocol fault", "no route to host", "unable to start pairingclient", "failed to connect"]
+            .iter().any(|s| line.contains(s))
+    });
+    if let Some(reason) = reason {
+        let reason: String = reason.trim().chars().take(180).collect();
+        let mac = if cfg!(target_os = "macos") {
+            "请在「系统设置 → 隐私与安全性 → 本地网络」中允许 MoConnect。若已开启，请关闭后重新打开，并重启 MoConnect。"
+        } else { "" };
+        return Err(format!("无法访问手机的配对端口，连接可能被拦截。{mac}请确认手机与电脑在同一局域网，且代理未拦截局域网流量。原始原因：{reason}"));
+    }
+    Err(if text.is_empty() { "配对失败，请重新配对".into() } else { text })
+}
+
+pub async fn connect_after_pairing(core: &Core, address: &str, service_name: Option<&str>) -> Result<String, String> {
+    let address = endpoint(address)?;
+    // ADB 可能正通过 mDNS 自动连接，给它一次完成握手的机会。
+    for attempt in 0..2 {
+        if attempt == 1 { tokio::time::sleep(Duration::from_secs(1)).await; }
+        let Ok(text) = run(core, vec!["devices".into(), "-l".into()], 8).await else { continue };
+        let online: Vec<_> = devices(&text).into_iter().filter(|d| d.status == "device").collect();
+        let has_service = |name: &str| {
+            let serial = format!("{}._adb-tls-connect._tcp", name.trim_end_matches('.'));
+            online.iter().any(|d| d.serial.trim_end_matches('.') == serial)
+        };
+        let connected = online.iter().any(|d| d.serial == address) || match service_name {
+            Some(name) => has_service(name),
+            // 手填端口时只认完整地址对应的服务，不能仅凭主机 IP 判断。
+            None if attempt == 1 && online.iter().any(|d| d.serial.contains("._adb-tls-connect.")) =>
+                mdns(core).await.unwrap_or_default().iter().any(|s|
+                    s.kind.starts_with("_adb-tls-connect") && s.address == address && has_service(&s.name)),
+            None => false,
+        };
+        if connected {
+            core.remember(&address)?;
+            return Ok("已配对并连接".into());
+        }
+    }
+    connect(core, &address).await
+}
+
 pub async fn pair(core: &Core, address: &str, code: String, connection: Option<String>) -> Result<PairResult, String> {
     let address = endpoint(address)?;
     let connection = connection.filter(|s| !s.trim().is_empty()).map(|s| endpoint(&s)).transpose()?;
     if code.len() != 6 || !code.bytes().all(|c| c.is_ascii_digit()) { return Err("配对码必须为 6 位数字".into()); }
-    let text = core.runtime.run("adb.exe", &["pair".into(), address.clone()], core.port(), 30, Some(format!("{code}\n"))).await?;
-    if !text.to_lowercase().contains("successfully paired") { return Err(text); }
+    pair_with_password(core, &address, &code, 30).await?;
     if let Some(connection) = connection {
-        return match connect(core, &connection).await {
+        return match connect_after_pairing(core, &connection, None).await {
             Ok(msg) => Ok(PairResult { paired: true, connected: true, message: msg, address: Some(connection) }),
             Err(e) => Ok(PairResult { paired: true, connected: false, message: format!("配对成功，但连接失败：{e}。请填写无线调试主页的连接端口重试。"), address: Some(connection) }),
         };
@@ -98,7 +224,7 @@ pub async fn pair(core: &Core, address: &str, code: String, connection: Option<S
             let matches: Vec<_> = list.into_iter().filter(|s| s.kind.starts_with("_adb-tls-connect") && s.address.parse::<SocketAddr>().map(|a| a.ip() == host).unwrap_or(false)).collect();
             if matches.len() == 1 {
                 let target = &matches[0].address;
-                return match connect(core, target).await {
+                return match connect_after_pairing(core, target, Some(&matches[0].name)).await {
                     Ok(msg) => Ok(PairResult { paired: true, connected: true, message: msg, address: Some(target.clone()) }),
                     Err(e) => Ok(PairResult { paired: true, connected: false, message: format!("配对成功，连接失败：{e}"), address: Some(target.clone()) }),
                 };

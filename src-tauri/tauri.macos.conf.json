@@ -1,0 +1,25 @@
+{
+  "app": {
+    "windows": [{
+      "label": "main",
+      "title": "MoConnect",
+      "width": 760,
+      "height": 560,
+      "minWidth": 640,
+      "minHeight": 460,
+      "decorations": true,
+      "titleBarStyle": "Overlay",
+      "hiddenTitle": true,
+      "shadow": true,
+      "center": true,
+      "backgroundColor": "#101318"
+    }]
+  },
+  "bundle": {
+    "targets": ["dmg", "app"],
+    "macOS": {
+      "signingIdentity": "-",
+      "minimumSystemVersion": "11.0"
+    }
+  }
+}

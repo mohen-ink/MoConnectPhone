@@ -1,10 +1,16 @@
 use crate::{model::*, runtime::Runtime};
-use std::{collections::{HashMap, VecDeque}, path::PathBuf, sync::{Arc, Mutex}};
+use std::{collections::{HashMap, VecDeque}, path::PathBuf, sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex}};
 use tauri::{AppHandle, Emitter};
 use tokio::sync::oneshot;
 
 pub struct Core {
-    pub shutting_down: std::sync::atomic::AtomicBool,
+    pub shutting_down: AtomicBool,
+    pub updating: AtomicBool,
+    pub pending_update: Mutex<Option<crate::updater::UpdateInfo>>,
+    adb_cleaned: AtomicBool,
+    pub adb_ready: tokio::sync::Mutex<Option<u16>>,
+    #[cfg(target_os = "macos")]
+    pub adb_server: Mutex<Option<std::process::Child>>,
     pub runtime: Runtime,
     pub data_dir: PathBuf,
     pub store: Mutex<Store>,
@@ -22,16 +28,44 @@ impl Core {
         std::fs::create_dir_all(&data_dir).map_err(|e| format!("无法创建配置目录：{e}"))?;
         let path = data_dir.join("store.json");
         let store = if path.is_file() {
-            serde_json::from_slice(&std::fs::read(&path).map_err(|e| e.to_string())?)
+            let mut json: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).map_err(|e| e.to_string())?)
+                .map_err(|e| format!("配置文件损坏，请备份后修复 {}：{e}", path.display()))?;
+            // 仅迁移没有模式的旧配置，保留用户显式选择的自动或直连模式。
+            if let Some(settings) = json.get_mut("settings") {
+                if settings.get("updateProxyMode").is_none()
+                    && settings["updateProxy"].as_str().is_some_and(|s| !s.trim().is_empty()) {
+                    settings["updateProxyMode"] = "custom".into();
+                }
+            }
+            serde_json::from_value(json)
                 .map_err(|e| format!("配置文件损坏，请备份后修复 {}：{e}", path.display()))?
         } else { Store::default() };
-        Ok(Arc::new(Self { shutting_down: std::sync::atomic::AtomicBool::new(false), runtime, data_dir, store: Mutex::new(store),
+        Ok(Arc::new(Self { shutting_down: AtomicBool::new(false), adb_cleaned: AtomicBool::new(false),
+            updating: AtomicBool::new(false), pending_update: Mutex::new(None),
+            adb_ready: tokio::sync::Mutex::new(None), runtime, data_dir, store: Mutex::new(store),
+            #[cfg(target_os = "macos")]
+            adb_server: Mutex::new(None),
             devices: Mutex::new(Vec::new()), device_error: Mutex::new(None), sessions: Mutex::new(Vec::new()),
             stops: Mutex::new(HashMap::new()), pairing: Mutex::new(HashMap::new()),
             pair_progress: Mutex::new(HashMap::new()), logs: Mutex::new(VecDeque::new()) }))
     }
 
     pub fn port(&self) -> u16 { self.store.lock().unwrap().settings.adb_port }
+
+    #[cfg(target_os = "macos")]
+    pub fn stop_adb_child(&self) {
+        if let Some(mut child) = self.adb_server.lock().unwrap().take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
+    pub fn cleanup_owned_adb(&self) {
+        if self.adb_cleaned.swap(true, Ordering::SeqCst) { return; }
+        #[cfg(target_os = "macos")]
+        self.stop_adb_child();
+        self.runtime.stop_owned_adb(self.port());
+    }
 
     pub fn save(&self, change: impl FnOnce(&mut Store)) -> Result<Store, String> {
         let mut store = self.store.lock().unwrap();

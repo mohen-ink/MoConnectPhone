@@ -3,6 +3,89 @@ use std::{path::PathBuf, process::Stdio, time::Duration};
 use tauri::{AppHandle, Manager};
 use tokio::{io::AsyncWriteExt, process::Command};
 
+pub const SCRCPY_BIN: &str = if cfg!(windows) { "scrcpy.exe" } else { "scrcpy" };
+pub const ADB_BIN: &str = if cfg!(windows) { "adb.exe" } else { "adb" };
+
+#[cfg(target_os = "macos")]
+fn owned_adb_running(adb: &std::path::Path) -> bool {
+    use std::{ffi::{c_void, OsStr}, os::unix::ffi::OsStrExt, path::Path};
+    #[link(name = "proc")]
+    extern "C" {
+        fn proc_listallpids(buffer: *mut c_void, size: i32) -> i32;
+        fn proc_pidpath(pid: i32, buffer: *mut c_void, size: u32) -> i32;
+    }
+
+    let Ok(expected) = adb.canonicalize() else { return false };
+    let count = unsafe { proc_listallpids(std::ptr::null_mut(), 0) };
+    if count <= 0 { return false; }
+    let mut pids = vec![0i32; count as usize + 32];
+    let n = unsafe { proc_listallpids(pids.as_mut_ptr().cast(), std::mem::size_of_val(&pids[..]) as i32) };
+    let mut buffer = [0u8; 4096];
+    pids.into_iter().take(n.max(0) as usize).any(|pid| {
+        let len = unsafe { proc_pidpath(pid, buffer.as_mut_ptr().cast(), buffer.len() as u32) };
+        if len <= 0 { return false; }
+        let path = Path::new(OsStr::from_bytes(&buffer[..len as usize]));
+        path.ends_with(ADB_BIN) && path.canonicalize().is_ok_and(|p| p == expected)
+    })
+}
+
+#[cfg(windows)]
+fn owned_adb_running(adb: &std::path::Path) -> bool {
+    use std::{ffi::{c_void, OsString}, os::windows::ffi::OsStringExt, path::Path};
+    type Handle = *mut c_void;
+    const TH32CS_SNAPPROCESS: u32 = 0x00000002;
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    #[repr(C)]
+    struct ProcessEntry32W {
+        size: u32, usage: u32, pid: u32, heap_id: usize, module_id: u32, threads: u32,
+        parent_pid: u32, priority: i32, flags: u32, exe: [u16; 260],
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateToolhelp32Snapshot(flags: u32, pid: u32) -> Handle;
+        fn Process32FirstW(snapshot: Handle, entry: *mut ProcessEntry32W) -> i32;
+        fn Process32NextW(snapshot: Handle, entry: *mut ProcessEntry32W) -> i32;
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> Handle;
+        fn QueryFullProcessImageNameW(process: Handle, flags: u32, path: *mut u16, len: *mut u32) -> i32;
+        fn CloseHandle(handle: Handle) -> i32;
+    }
+    fn normalized(path: &Path) -> Option<String> {
+        Some(path.canonicalize().ok()?.to_str()?.trim_start_matches(r"\\?\").to_lowercase())
+    }
+
+    fn process_path(pid: u32) -> Option<String> {
+        let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if process.is_null() { return None; }
+        let mut path = vec![0u16; 32768];
+        let mut len = path.len() as u32;
+        let ok = unsafe { QueryFullProcessImageNameW(process, 0, path.as_mut_ptr(), &mut len) };
+        unsafe { CloseHandle(process); }
+        if ok == 0 { return None; }
+        normalized(Path::new(&OsString::from_wide(&path[..len as usize])))
+    }
+
+    let Some(expected) = normalized(adb) else { return false };
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot == -1isize as Handle { return false; }
+        let mut entry: ProcessEntry32W = std::mem::zeroed();
+        entry.size = std::mem::size_of::<ProcessEntry32W>() as u32;
+        let mut found = false;
+        let mut ok = Process32FirstW(snapshot, &mut entry);
+        while ok != 0 {
+            let name = entry.exe.split(|&c| c == 0).next().unwrap_or_default();
+            if String::from_utf16_lossy(name).eq_ignore_ascii_case(ADB_BIN)
+                && process_path(entry.pid).as_ref() == Some(&expected) {
+                found = true;
+                break;
+            }
+            ok = Process32NextW(snapshot, &mut entry);
+        }
+        CloseHandle(snapshot);
+        found
+    }
+}
+
 #[derive(Clone)]
 pub struct Runtime {
     pub dir: PathBuf,
@@ -23,25 +106,74 @@ impl Runtime {
     pub fn locate(app: &AppHandle) -> Self {
         let mut paths = Vec::new();
         if cfg!(debug_assertions) {
-            paths.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../vendor/scrcpy"));
+            let vendor = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+                "../vendor/scrcpy-macos-aarch64"
+            } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+                "../vendor/scrcpy-macos-x86_64"
+            } else {
+                "../vendor/scrcpy"
+            };
+            paths.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(vendor));
         }
         if let Ok(p) = app.path().resource_dir() { paths.push(p.join("runtime/scrcpy")); }
         if let Ok(p) = std::env::current_exe() {
             if let Some(p) = p.parent() { paths.push(p.join("runtime/scrcpy")); }
         }
-        let dir = paths.iter().find(|p| p.join("scrcpy.exe").is_file()).cloned()
+        let dir = paths.iter().find(|p| p.join(SCRCPY_BIN).is_file()).cloned()
             .unwrap_or_else(|| paths.first().cloned().unwrap_or_default());
-        let required = ["scrcpy.exe", "scrcpy-server", "adb.exe", "AdbWinApi.dll", "AdbWinUsbApi.dll",
+        #[cfg(windows)]
+        let required: &[&str] = &["scrcpy.exe", "scrcpy-server", "adb.exe", "AdbWinApi.dll", "AdbWinUsbApi.dll",
             "SDL3.dll", "avcodec-63.dll", "avformat-63.dll", "avutil-61.dll", "swresample-7.dll", "libusb-1.0.dll"];
-        let missing = required.into_iter().filter(|f| !dir.join(f).is_file()).map(str::to_owned).collect();
+        #[cfg(not(windows))]
+        let required: &[&str] = &["scrcpy", "scrcpy-server", "adb"];
+        let missing = required.iter().copied().filter(|f| !dir.join(f).is_file()).map(str::to_owned).collect();
         Self { dir, missing }
     }
+
+    #[cfg(target_os = "macos")]
+    pub fn spawn_adb_server(&self, port: u16) -> Result<std::process::Child, String> {
+        // 保持为应用的直接子进程，避免 fork-server 脱离本地网络权限归属。
+        let port = port.to_string();
+        std::process::Command::new(self.dir.join(ADB_BIN))
+            .args(["-P", &port, "nodaemon", "server"])
+            .current_dir(&self.dir)
+            .env("ANDROID_ADB_SERVER_PORT", &port).env_remove("ADB_SERVER_SOCKET")
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+            .spawn().map_err(|e| format!("无法启动 ADB 服务：{e}"))
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    pub fn stop_owned_adb(&self, port: u16) {
+        #[cfg(windows)]
+        use std::os::windows::process::CommandExt;
+        let adb = self.dir.join(ADB_BIN);
+        if !owned_adb_running(&adb) { return; }
+        let mut cmd = std::process::Command::new(adb);
+        cmd.arg("kill-server").current_dir(&self.dir)
+            .env("ANDROID_ADB_SERVER_PORT", port.to_string()).env_remove("ADB_SERVER_SOCKET")
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        #[cfg(windows)]
+        cmd.creation_flags(0x08000000);
+        let Ok(mut child) = cmd.spawn() else { return };
+        let deadline = std::time::Instant::now() + Duration::from_millis(1500);
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) => return,
+                Ok(None) if std::time::Instant::now() < deadline => std::thread::sleep(Duration::from_millis(25)),
+                _ => break,
+            }
+        }
+        if child.kill().is_ok() { let _ = child.wait(); }
+    }
+
+    #[cfg(not(any(windows, target_os = "macos")))]
+    pub fn stop_owned_adb(&self, _port: u16) {}
 
     pub fn command(&self, program: &str, port: u16) -> Result<Command, String> {
         if !self.missing.is_empty() { return Err(format!("内置运行时不完整：{}", self.missing.join("、"))); }
         let mut cmd = Command::new(self.dir.join(program));
         cmd.current_dir(&self.dir)
-            .env("ADB", self.dir.join("adb.exe"))
+            .env("ADB", self.dir.join(ADB_BIN))
             .env("SCRCPY_SERVER_PATH", self.dir.join("scrcpy-server"))
             .env_remove("ADB_SERVER_SOCKET")
             .env("ANDROID_ADB_SERVER_PORT", port.to_string())

@@ -1,7 +1,7 @@
 {
   "name": "mo-connect",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -9,7 +9,7 @@
     "typecheck": "tsc --noEmit",
     "tauri": "tauri",
     "desktop": "tauri dev",
-    "package:installer": "tauri build",
+    "package:installer": "node scripts/build-installer.mjs",
     "package:portable": "node scripts/portable.mjs"
   },
   "dependencies": {

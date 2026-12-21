@@ -1,0 +1,7 @@
+{
+  "bundle": {
+    "resources": {
+      "../vendor/scrcpy-macos-aarch64/": "runtime/scrcpy/"
+    }
+  }
+}

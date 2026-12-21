@@ -1,4 +1,4 @@
-use crate::{args, core::Core, model::*, process};
+use crate::{args, core::Core, model::*, process, runtime::SCRCPY_BIN};
 use rand::Rng;
 use std::{path::Path, sync::{atomic::Ordering, Arc}, time::Duration};
 use tauri::{AppHandle, Emitter};
@@ -54,7 +54,7 @@ pub fn start(core: Arc<Core>, app: AppHandle, serial: String, profile: Profile) 
     if sessions.iter().any(|s| s.serial == serial && ["starting", "running", "stopping"].contains(&s.status.as_str())) {
         return Err("这台手机正在使用中，请先结束当前任务，再选择投屏或投屏并录制".into());
     }
-    let mut command = core.runtime.command("scrcpy.exe", core.port())?;
+    let mut command = core.runtime.command(SCRCPY_BIN, core.port())?;
     command.args(&preview.args);
     let path = if recording { Some(Path::new(&profile.record)) } else { None };
     if let Some(path) = path {
@@ -103,17 +103,32 @@ pub fn start(core: Arc<Core>, app: AppHandle, serial: String, profile: Profile) 
                 if recording {
                     let deadline = tokio::time::sleep(Duration::from_secs(8));
                     tokio::pin!(deadline);
-                    let mut retry = tokio::time::interval(Duration::from_millis(80));
-                    loop {
-                        tokio::select! {
-                            status = child.wait() => break status,
-                            _ = retry.tick() => {
-                                if let Some(pid) = child.id() { let _ = process::request_close(pid); }
+                    #[cfg(windows)]
+                    {
+                        let mut retry = tokio::time::interval(Duration::from_millis(80));
+                        loop {
+                            tokio::select! {
+                                status = child.wait() => break status,
+                                _ = retry.tick() => {
+                                    if let Some(pid) = child.id() { let _ = process::request_close(pid); }
+                                }
+                                _ = &mut deadline => {
+                                    forced = true;
+                                    let _ = child.start_kill();
+                                    break child.wait().await;
+                                }
                             }
+                        }
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        if let Some(pid) = child.id() { let _ = process::request_close(pid); }
+                        tokio::select! {
+                            status = child.wait() => status,
                             _ = &mut deadline => {
                                 forced = true;
                                 let _ = child.start_kill();
-                                break child.wait().await;
+                                child.wait().await
                             }
                         }
                     }

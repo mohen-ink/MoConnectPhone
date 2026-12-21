@@ -7,7 +7,10 @@ use tokio::sync::oneshot;
 fn random(n: usize) -> String { rand::thread_rng().sample_iter(Alphanumeric).take(n).map(char::from).collect() }
 
 pub async fn begin(core: Arc<Core>, app: AppHandle) -> Result<PairTicket, String> {
+    #[cfg(not(target_os = "macos"))]
     adb::run(&core, vec!["mdns".into(), "check".into()], 8).await?;
+    #[cfg(target_os = "macos")]
+    let _ = adb::run(&core, vec!["mdns".into(), "check".into()], 8).await;
     let id = random(16);
     let name = format!("studio-{id}");
     let password = random(24);
@@ -30,15 +33,15 @@ pub async fn begin(core: Arc<Core>, app: AppHandle) -> Result<PairTicket, String
             };
             let host = pairing_address.parse::<SocketAddr>().map_err(|_| "mDNS 返回了无法识别的地址".to_string())?.ip();
             core.progress(&app, &id, "pairing", "已发现扫码设备，正在安全配对…".into(), None);
-            let text = core.runtime.run("adb.exe", &["pair".into(), pairing_address], core.port(), 25, Some(format!("{password}\n"))).await?;
-            if !text.to_lowercase().contains("successfully paired") { return Err("配对失败，请重新生成二维码".to_string()); }
+            adb::pair_with_password(&core, &pairing_address, &password, 25).await?;
             core.progress(&app, &id, "paired", "配对成功，正在发现无线连接端口…".into(), None);
             for _ in 0..12 {
                 let services = adb::mdns(&core).await?;
                 let found: Vec<_> = services.iter().filter(|s| s.kind.starts_with("_adb-tls-connect") && s.address.parse::<SocketAddr>().map(|a| a.ip() == host).unwrap_or(false)).collect();
                 if found.len() == 1 {
                     let target = &found[0].address;
-                    adb::connect(&core, target).await?;
+                    adb::connect_after_pairing(&core, target, Some(&found[0].name)).await?;
+                    let _ = adb::refresh(&core, &app).await;
                     core.progress(&app, &id, "connected", "已配对并连接，可以开始投屏".into(), Some(target.clone()));
                     return Ok::<(), String>(());
                 }
