@@ -140,6 +140,8 @@ impl Runtime {
             .args(["-P", &port, "nodaemon", "server"])
             .current_dir(&self.dir)
             .env("ANDROID_ADB_SERVER_PORT", &port)
+            // 避免 macOS 上 ADB 37.0.1 处理 mDNS 错误时采集回溯触发 libunwind 崩溃。
+            .env("RUST_LIB_BACKTRACE", "0")
             .env_remove("ADB_SERVER_SOCKET")
             .env_remove("ANDROID_ADB_SERVER_ADDRESS")
             .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped())
@@ -173,6 +175,8 @@ impl Runtime {
             .env_remove("ADB_SERVER_SOCKET")
             .env_remove("ANDROID_ADB_SERVER_ADDRESS")
             .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        #[cfg(target_os = "macos")]
+        cmd.env("RUST_LIB_BACKTRACE", "0");
         #[cfg(windows)]
         cmd.creation_flags(0x08000000);
         let Ok(mut child) = cmd.spawn() else { return };
@@ -200,6 +204,8 @@ impl Runtime {
             .env_remove("ANDROID_ADB_SERVER_ADDRESS")
             .env("ANDROID_ADB_SERVER_PORT", port.to_string())
             .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+        #[cfg(target_os = "macos")]
+        cmd.env("RUST_LIB_BACKTRACE", "0");
         #[cfg(windows)]
         cmd.creation_flags(0x08000000);
         Ok(cmd)
